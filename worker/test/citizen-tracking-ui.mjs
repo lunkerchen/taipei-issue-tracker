@@ -456,7 +456,7 @@ try {
     await blockedBrowser.close();
   }
 
-  // A failed addenda or votes listener only stops progress tracking; the case list stays usable.
+  // A failed addenda or votes listener only stops progress tracking; its recovery resumes it without a reload.
   const feedBrowser = await chromium.launch({ headless:true });
   try {
     const feedContext = await feedBrowser.newContext({ viewport:{ width:390, height:540 } });
@@ -472,14 +472,21 @@ try {
             if (name !== "db" || !api) return api;
             const collection = api.collection.bind(api);
             const failFeed = window.__failTrackingFeed = Object.create(null);
+            const recoverFeed = window.__recoverTrackingFeed = Object.create(null);
+            const gateFeed = window.__gateTrackingFeed = Object.create(null);
             api.collection = name => {
               const ref = collection(name);
-              if (!["addenda", "votes"].includes(name)) return ref;
+              if (!["reports", "addenda", "votes"].includes(name)) return ref;
               const subscribe = ref.onSnapshot.bind(ref);
               ref.onSnapshot = (callback, onError) => {
-                let failed = false;
+                let failed = false, gated = false, latest = null;
                 failFeed[name] = () => { failed = true; onError?.(new Error(`${name} listener failed`)); };
-                return subscribe(snapshot => { if (!failed) callback(snapshot); }, onError);
+                recoverFeed[name] = () => { failed = false; if (latest) callback(latest); };
+                gateFeed[name] = () => { gated = true; };
+                return subscribe(snapshot => {
+                  latest = snapshot;
+                  if (!failed && !gated) callback(snapshot);
+                }, onError);
               };
               return ref;
             };
@@ -500,11 +507,11 @@ try {
     const feedTarget = feedPage.locator(`#list [data-open="${cases.vote.target}"]`);
     await feedTarget.waitFor({ state:"visible", timeout:15000 });
     await feedPage.waitForFunction(() => progressTrackingReady && progressSnapshotsReady(), null, { timeout:15000 });
+    await feedPage.evaluate(() => { window.__trackingPageMarker = "original"; });
     for (const feed of ["addenda", "votes"]) {
       await feedPage.evaluate(feed => window.__failTrackingFeed[feed](), feed);
-      await feedPage.waitForFunction(() => progressSnapshotError === true, null, { timeout:5000 });
+      await feedPage.waitForFunction(() => !progressSnapshotsReady(), null, { timeout:5000 });
       assert.equal(await feedPage.evaluate(() => loadErr), false, `a failed ${feed} listener does not mark the main data as lost`);
-      assert.equal(await feedPage.evaluate(() => progressSnapshotsReady()), false, `a failed ${feed} listener stops progress tracking`);
       assert.equal(await feedPage.locator("#dataNote").isHidden(), true, `a failed ${feed} listener does not show the offline note`);
       assert.equal(await feedPage.locator("#list .empty").filter({ hasText:"連線中斷" }).count(), 0,
         `a failed ${feed} listener does not replace the list with the disconnected message`);
@@ -512,8 +519,31 @@ try {
     }
     await feedTarget.click();
     await feedTarget.locator("xpath=ancestor::div[contains(@class,'issue')]").locator(".detail").waitFor({ state:"visible", timeout:5000 });
+    // Model a partial recovery: reports does not resend, so only the failed feeds can restore their own freshness.
+    await feedPage.evaluate(() => window.__gateTrackingFeed.reports());
+
+    // A case changes while progress tracking is off; the badge stays hidden during the outage.
+    const unread = () => feedPage.locator(`#list [data-open="${cases.status.target}"]`)
+      .locator("xpath=ancestor::div[contains(@class,'issue')]").locator(".progress-unread");
+    assert.equal((await dbWrite(ADMIN, "update", `triage/${cases.status.target}`, {
+      status:"progress", dept:"工務局新工處", events:freshEvents("status", "progress", "工務局新工處")
+    })).status, 200, "admin updates a case while both secondary feeds are down");
+    fixturePaths.add(`triage/${cases.status.target}`);
+    await feedPage.waitForFunction(() => progressTrackingReady, null, { timeout:5000 });
+    await feedPage.waitForTimeout(500);
+    assert.equal(await unread().count(), 0, "no new-progress badge is shown while progress tracking is off");
+
+    await feedPage.evaluate(() => window.__recoverTrackingFeed.addenda());
+    await feedPage.waitForTimeout(500);
+    assert.equal(await feedPage.evaluate(() => progressSnapshotsReady()), false,
+      "recovering addenda alone keeps tracking off while votes is still stale");
+    await feedPage.evaluate(() => window.__recoverTrackingFeed.votes());
+    await feedPage.waitForFunction(() => progressSnapshotsReady(), null, { timeout:5000 });
+    assert.equal(await feedPage.evaluate(() => window.__trackingPageMarker), "original",
+      "the page recovers without a reload");
+    await unread().waitFor({ state:"visible", timeout:5000 });
     assert.deepEqual(feedErrors, [], "failed secondary listeners do not crash the page");
-    console.log("OK citizen tracking: failed addenda or votes listeners keep the case list and only stop progress tracking");
+    console.log("OK citizen tracking: failed addenda or votes listeners keep the case list, and their recovery restores the new-progress badge without a reload");
     await feedContext.close();
   } finally {
     await feedBrowser.close();
