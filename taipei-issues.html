@@ -972,22 +972,20 @@ function progressActivityAt(i) {
   return Math.max(lastAct(i), ...(Array.isArray(i.notes) ? i.notes.map(n => +new Date(n.t)) : []));
 }
 const progressFresh = { reports:false, triage:false, addenda:false, votes:false };
-let progressSnapshotError = false, progressTrackingReady = false, progressReadsLoaded = false;
+let progressTrackingReady = false, progressReadsLoaded = false;
 let progressReads = Object.create(null), progressReadKey = "", progressSyncTimer = 0, visibleReadFrame = 0;
 const pendingProgressReads = new Map(), PROGRESS_READ_PREFIX = "tit-progress-read:";
 function progressSnapshotsReady() {
-  return !admin && !loadErr && !progressSnapshotError && gotReports && gotTriage && Object.values(progressFresh).every(Boolean);
+  return !admin && !loadErr && gotReports && gotTriage && Object.values(progressFresh).every(Boolean);
 }
 function confirmProgressSnapshot(name, snapshot) {
   progressFresh[name] = snapshot?.metadata?.fromCache === false;
-  if (Object.values(progressFresh).every(Boolean)) {
-    progressSnapshotError = false;
-    scheduleProgressSync();
-  }
+  if (Object.values(progressFresh).every(Boolean)) scheduleProgressSync();
 }
-function failProgressSnapshots() {
-  progressSnapshotError = true;
-  for (const name of Object.keys(progressFresh)) progressFresh[name] = false;
+// Only the failed feed goes stale, so its next server snapshot restores tracking without a reload.
+function failProgressSnapshots(name) {
+  if (name) progressFresh[name] = false;
+  else for (const n of Object.keys(progressFresh)) progressFresh[n] = false;
 }
 function loadProgressReads() {
   progressReadKey = me && !admin ? PROGRESS_READ_PREFIX + me : "";
@@ -3454,11 +3452,11 @@ document.addEventListener("keydown", e => {
     const message = "瀏覽器無法保留你的通報身分。請允許網站儲存資料後重新整理，再開始通報。";
     $("who").textContent = message; toast(message);
   }
-  const lost = () => { loadErr = true; failProgressSnapshots(); render(); };
-  const progressLost = () => { failProgressSnapshots(); render(); };
-  db.collection("reports").onSnapshot(s => { if (s.metadata?.fromCache === false) loadErr = false; confirmProgressSnapshot("reports", s); reports = s.docs.map(d => ({ id: d.id, items: isObj(d.data().items) ? d.data().items : {} })); gotReports ||= s.metadata?.fromCache === false; build(true); }, lost);
+  const lost = name => () => { loadErr = true; failProgressSnapshots(name); render(); };
+  const progressLost = name => () => { failProgressSnapshots(name); render(); };
+  db.collection("reports").onSnapshot(s => { if (s.metadata?.fromCache === false) loadErr = false; confirmProgressSnapshot("reports", s); reports = s.docs.map(d => ({ id: d.id, items: isObj(d.data().items) ? d.data().items : {} })); gotReports ||= s.metadata?.fromCache === false; build(true); }, lost("reports"));
   // Cached triage can be stale or partial and would un-hide cases, so only server-confirmed snapshots count
-  db.collection("triage").onSnapshot(s => { if (s.metadata?.fromCache === false) loadErr = false; confirmProgressSnapshot("triage", s); if (s.metadata?.fromCache !== false) return; tri = Object.fromEntries(s.docs.map(d => [d.id, cleanTri(d.data())])); gotTriage = true; build(); }, lost);
+  db.collection("triage").onSnapshot(s => { if (s.metadata?.fromCache === false) loadErr = false; confirmProgressSnapshot("triage", s); if (s.metadata?.fromCache !== false) return; tri = Object.fromEntries(s.docs.map(d => [d.id, cleanTri(d.data())])); gotTriage = true; build(); }, lost("triage"));
   db.collection("milestones").onSnapshot(s => { milestones = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => String(a.due || "").localeCompare(String(b.due || ""))); render(); });
   db.collection("releases").onSnapshot(s => { releases = s.docs.map(d => { const x = d.data(); return { ...x, id: d.id, tag: String(x.tag ?? d.id), createdAt: String(x.createdAt ?? "") }; }).sort((a, b) => (+new Date(b.createdAt) || 0) - (+new Date(a.createdAt) || 0)); render(); });
   db.collection("categories").onSnapshot(s => {
@@ -3477,7 +3475,7 @@ document.addEventListener("keydown", e => {
         (out[x.target] ||= []).push({ id:aid, other:d.id !== me, t:x.t, text:x.text.slice(0, 500), contact:`${d.id}:${aid}`,
           photos:Array.isArray(x.photos) ? x.photos.filter(k => isStr(k) && PHOTO_RE.test(k) && k.startsWith(d.id + "/")).slice(0, 3) : [] });
     addenda = out; build();
-  }, progressLost);
+  }, progressLost("addenda"));
   db.collection("votes").onSnapshot(s => {
     confirmProgressSnapshot("votes", s);
     votesRevision++;
@@ -3487,6 +3485,6 @@ document.addEventListener("keydown", e => {
     votesLoaded = true;
     if (scrollAfterVotes) { if (activeShareId === scrollAfterVotes) scrollTo = scrollAfterVotes; scrollAfterVotes = null; }
     render();
-  }, progressLost);
+  }, progressLost("votes"));
 })();
 </script>
