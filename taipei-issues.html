@@ -3455,6 +3455,7 @@ document.addEventListener("keydown", e => {
     $("who").textContent = message; toast(message);
   }
   const lost = () => { loadErr = true; failProgressSnapshots(); render(); };
+  const progressLost = () => { failProgressSnapshots(); render(); };
   db.collection("reports").onSnapshot(s => { if (s.metadata?.fromCache === false) loadErr = false; confirmProgressSnapshot("reports", s); reports = s.docs.map(d => ({ id: d.id, items: isObj(d.data().items) ? d.data().items : {} })); gotReports ||= s.metadata?.fromCache === false; build(true); }, lost);
   // Cached triage can be stale or partial and would un-hide cases, so only server-confirmed snapshots count
   db.collection("triage").onSnapshot(s => { if (s.metadata?.fromCache === false) loadErr = false; confirmProgressSnapshot("triage", s); if (s.metadata?.fromCache !== false) return; tri = Object.fromEntries(s.docs.map(d => [d.id, cleanTri(d.data())])); gotTriage = true; build(); }, lost);
@@ -3476,7 +3477,7 @@ document.addEventListener("keydown", e => {
         (out[x.target] ||= []).push({ id:aid, other:d.id !== me, t:x.t, text:x.text.slice(0, 500), contact:`${d.id}:${aid}`,
           photos:Array.isArray(x.photos) ? x.photos.filter(k => isStr(k) && PHOTO_RE.test(k) && k.startsWith(d.id + "/")).slice(0, 3) : [] });
     addenda = out; build();
-  }, lost);
+  }, progressLost);
   db.collection("votes").onSnapshot(s => {
     confirmProgressSnapshot("votes", s);
     votesRevision++;
@@ -3486,6 +3487,6 @@ document.addEventListener("keydown", e => {
     votesLoaded = true;
     if (scrollAfterVotes) { if (activeShareId === scrollAfterVotes) scrollTo = scrollAfterVotes; scrollAfterVotes = null; }
     render();
-  }, lost);
+  }, progressLost);
 })();
 </script>
