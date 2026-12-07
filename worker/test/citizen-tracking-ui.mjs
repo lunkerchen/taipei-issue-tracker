@@ -455,6 +455,69 @@ try {
   } finally {
     await blockedBrowser.close();
   }
+
+  // A failed addenda or votes listener only stops progress tracking; the case list stays usable.
+  const feedBrowser = await chromium.launch({ headless:true });
+  try {
+    const feedContext = await feedBrowser.newContext({ viewport:{ width:390, height:540 } });
+    const feedErrors = [];
+    await feedContext.addInitScript(() => {
+      Object.defineProperty(window, "claude", {
+        configurable:true,
+        get() { return undefined; },
+        set(value) {
+          const use = value.use.bind(value);
+          value.use = async name => {
+            const api = await use(name);
+            if (name !== "db" || !api) return api;
+            const collection = api.collection.bind(api);
+            const failFeed = window.__failTrackingFeed = Object.create(null);
+            api.collection = name => {
+              const ref = collection(name);
+              if (!["addenda", "votes"].includes(name)) return ref;
+              const subscribe = ref.onSnapshot.bind(ref);
+              ref.onSnapshot = (callback, onError) => {
+                let failed = false;
+                failFeed[name] = () => { failed = true; onError?.(new Error(`${name} listener failed`)); };
+                return subscribe(snapshot => { if (!failed) callback(snapshot); }, onError);
+              };
+              return ref;
+            };
+            return api;
+          };
+          Object.defineProperty(window, "claude", { value, writable:true, configurable:true });
+        }
+      });
+    });
+    await feedContext.route("**/api/news", route => route.fulfill({ status:200, contentType:"application/json", body:JSON.stringify({ items:[] }) }));
+    await feedContext.route("**/api/health", route => route.fulfill({ status:200, contentType:"application/json", body:JSON.stringify({ ai:true }) }));
+    await feedContext.route("**/api/sample", route => route.fulfill({ status:200, contentType:"application/json", body:"{}" }));
+    const feedPage = await feedContext.newPage();
+    feedPage.on("pageerror", error => feedErrors.push(error.message));
+    await feedPage.goto(`${BASE}/`, { waitUntil:"domcontentloaded" });
+    await feedPage.locator("#main").waitFor({ state:"visible", timeout:20000 });
+    await feedPage.locator('#nav [data-view="issues"]').click();
+    const feedTarget = feedPage.locator(`#list [data-open="${cases.vote.target}"]`);
+    await feedTarget.waitFor({ state:"visible", timeout:15000 });
+    await feedPage.waitForFunction(() => progressTrackingReady && progressSnapshotsReady(), null, { timeout:15000 });
+    for (const feed of ["addenda", "votes"]) {
+      await feedPage.evaluate(feed => window.__failTrackingFeed[feed](), feed);
+      await feedPage.waitForFunction(() => progressSnapshotError === true, null, { timeout:5000 });
+      assert.equal(await feedPage.evaluate(() => loadErr), false, `a failed ${feed} listener does not mark the main data as lost`);
+      assert.equal(await feedPage.evaluate(() => progressSnapshotsReady()), false, `a failed ${feed} listener stops progress tracking`);
+      assert.equal(await feedPage.locator("#dataNote").isHidden(), true, `a failed ${feed} listener does not show the offline note`);
+      assert.equal(await feedPage.locator("#list .empty").filter({ hasText:"連線中斷" }).count(), 0,
+        `a failed ${feed} listener does not replace the list with the disconnected message`);
+      await feedTarget.waitFor({ state:"visible", timeout:5000 });
+    }
+    await feedTarget.click();
+    await feedTarget.locator("xpath=ancestor::div[contains(@class,'issue')]").locator(".detail").waitFor({ state:"visible", timeout:5000 });
+    assert.deepEqual(feedErrors, [], "failed secondary listeners do not crash the page");
+    console.log("OK citizen tracking: failed addenda or votes listeners keep the case list and only stop progress tracking");
+    await feedContext.close();
+  } finally {
+    await feedBrowser.close();
+  }
 } finally {
   // All writes above go only to browser.mjs’s temporary Worker; remove the fixture documents there before it stops.
   for (const path of fixturePaths) await deleteFixture(path);
